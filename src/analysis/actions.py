@@ -95,14 +95,21 @@ class OptionCard(QtWidgets.QFrame):
         self.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Minimum
         )
-        self.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+        self.setProperty("role", "option")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         layout = QtWidgets.QHBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
+        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
         texts = QtWidgets.QVBoxLayout()
-        for value in (title, description):
+        texts.setSpacing(2)
+        for index, value in enumerate((title, description)):
             if value:
                 label = WrappingLabel(value, self)
+                label.setStyleSheet(
+                    "border: none; background: transparent;"
+                    + (" color: #636363; font-size: 11px;" if index else "")
+                )
                 label.setTextFormat(Qt.TextFormat.PlainText)
                 label.setWordWrap(True)
                 label.installEventFilter(self)
@@ -131,16 +138,6 @@ class ActionPanel(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet(
-            "QPushButton { background: #111827; color: white; border: 1px solid #111827; border-radius: 6px; padding: 7px; }"
-            "QPushButton:disabled { background: #E5E7EB; color: #667085; border-color: #E5E7EB; }"
-            "QPushButton:focus { border: 2px solid #315EFB; }"
-            "QPlainTextEdit { background: #F7F9FC; color: #111827; border: 1px solid #D8DFEA; padding: 6px; }"
-            "QRadioButton::indicator, QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #667085; background: white; }"
-            "QRadioButton::indicator { border-radius: 8px; }"
-            "QRadioButton::indicator:checked, QCheckBox::indicator:checked { background: #315EFB; border-color: #315EFB; }"
-            "QRadioButton:focus, QCheckBox:focus { outline: 2px solid #315EFB; }"
-        )
         self.layout = QtWidgets.QVBoxLayout(self)
         self.layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
         self.layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -153,10 +150,12 @@ class ActionPanel(QtWidgets.QWidget):
         self.submit_button = None
         self.deadline = None
 
-    def _label(self, text):
+    def _label(self, text, role=None):
         label = WrappingLabel(text, self)
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
+        if role:
+            label.setProperty("role", role)
         self.layout.addWidget(label)
         label.setVisible(bool(text))
         return label
@@ -209,7 +208,7 @@ class ActionPanel(QtWidgets.QWidget):
         self.setEnabled(not busy)
         if not pending:
             return
-        self.deadline = self._label("")
+        self.deadline = self._label("", "muted")
         deadline = pending.get("expires_at")
         self.deadline.setText("Server deadline: " + str(deadline) if deadline else "")
         self.deadline.setVisible(bool(deadline))
@@ -246,8 +245,8 @@ class ActionPanel(QtWidgets.QWidget):
                 self.blocked = True
                 continue
             if _text(item.get("header")):
-                self._label(item["header"])
-            self._label(item["question"])
+                self._label(item["header"].upper(), "muted")
+            self._label(item["question"]).setStyleSheet("font-weight: 600;")
             group = QtWidgets.QButtonGroup(self)
             self.groups.append(group)
             group.setExclusive(not item.get("multi_select", False))
@@ -285,7 +284,7 @@ class ActionPanel(QtWidgets.QWidget):
             if item.get("allow_free_text", True):
                 text = QtWidgets.QPlainTextEdit(self)
                 text.setPlaceholderText("Your answer or requested changes")
-                text.setMaximumHeight(110)
+                text.setMaximumHeight(70)
                 self.layout.addWidget(text)
             selected, answer = saved.get(item["id"], ([], ""))
             for key, button in choices:
@@ -293,7 +292,7 @@ class ActionPanel(QtWidgets.QWidget):
             if text:
                 text.setPlainText(answer)
             self.rows.append((item, choices, text))
-        self.error = self._label("")
+        self.error = self._label("", "error")
         labels = {
             "answer": "Submit answers",
             "approve_plan": "Submit plan choice" if self.rows else "Approve plan",
@@ -302,9 +301,11 @@ class ActionPanel(QtWidgets.QWidget):
         self.submit_button = QtWidgets.QPushButton(
             labels.get(pending.get("kind"), "Submit"), self
         )
+        self.submit_button.setProperty("role", "secondary")
+        self.submit_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.submit_button.setEnabled(not self.blocked)
         self.submit_button.clicked.connect(self._submit)
-        self.layout.addWidget(self.submit_button)
+        self.layout.addWidget(self.submit_button, 0, Qt.AlignmentFlag.AlignLeft)
 
     def action(self):
         if not self.pending or self.blocked:

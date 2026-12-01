@@ -58,7 +58,7 @@ class OsmParser:
 
         # Declare instance attributes
         self.actions = []
-        self.menu = self.tr(u'&OSM Parser')
+        self.menu = self.tr(u'&Aino')
 
         # Check if plugin was started the first time in current QGIS session
         # Must be set in initGui() to survive plugin reloads
@@ -235,7 +235,7 @@ class OsmParser:
         icon_path = ':/plugins/osm_parser/icon.svg'
         self.add_action(
             icon_path,
-            text=self.tr(u'Parse OSM with AI'),
+            text=self.tr(u'Aino \u2014 GIS analysis with AI'),
             callback=self.run,
             parent=self.iface.mainWindow())
 
@@ -262,7 +262,7 @@ class OsmParser:
         self.session.clear()
         for action in self.actions:
             self.iface.removePluginMenu(
-                self.tr(u'&OSM Parser'),
+                self.menu,
                 action)
             self.iface.removeToolBarIcon(action)
 

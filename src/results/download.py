@@ -243,10 +243,10 @@ class ResultDownloader(QObject):
             return
         self.outputs.append(dict(result=self.result, **output))
         self.index += 1
-        QTimer.singleShot(0, self._advance)
+        QTimer.singleShot(0, lambda: self._advance(generation))
 
-    def _advance(self):
-        if self.active:
+    def _advance(self, generation):
+        if generation == self.generation and self.active:
             self._next()
 
     def _finish(self, outputs, message):

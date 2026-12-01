@@ -92,7 +92,7 @@ def test_import_under_windows_path_limit(
         )
         assert all(request["method"] == "GET" for request in local_api.requests)
         assert journal.load(identity, session.account_id)["analysis"] == analysis
-        assert controller.state["status"] == "complete"
+        assert controller.state["layers"]["71:1"]["status"] == "imported"
     finally:
         controller.close()
         project.clear()
@@ -130,9 +130,10 @@ def test_result_directories_are_stable_and_scoped(qgis_app, tmp_path):
     assert len(set(directories[:4])) == 4
 
 
-def test_existing_saved_result_paths_are_reused(client, local_api, wait_for, tmp_path):
-    session, api = client
+def test_existing_saved_result_paths_are_reused(qgis_app, wait_for, tmp_path):
+    session = Session()
     session.set_access_token(token())
+    api = Api(session)
     project = QgsProject()
     identity = project_identity(project)
     journal = RecoveryJournal(tmp_path / "recovery")
@@ -155,20 +156,23 @@ def test_existing_saved_result_paths_are_reused(client, local_api, wait_for, tmp
     raw = legacy / ("a" * 64 + ".geojson")
     raw.write_bytes(canonical_bytes(document(GEOMETRIES[0])))
     storage = build_storage(str(raw), scoped)
-    saved = {"result": scoped, "local_path": str(raw), "storage": storage}
     journal.update_sections(
         identity,
         session.account_id,
         imports={
             "tasks": {
                 task: {
-                    "manifest_hash": hashlib.sha256(
-                        canonical_bytes(manifest)
-                    ).hexdigest(),
                     "project_id": 17,
-                    "outputs": [saved],
-                    "layer_ids": [],
-                    "status": "importing",
+                    "final": True,
+                    "layers": {
+                        "71:1": dict(
+                            content_hash=layer["content_hash"],
+                            layer_ids=[],
+                            status="failed",
+                            purpose="unverified",
+                            storage=storage,
+                        ),
+                    },
                 }
             }
         },
@@ -181,8 +185,11 @@ def test_existing_saved_result_paths_are_reused(client, local_api, wait_for, tmp
         controller.start(manifest, 17, reference())
         wait_for(lambda: completed or failures, timeout=10000)
         assert not failures and completed
-        assert not local_api.requests
-        assert controller.state["outputs"][0]["local_path"] == str(raw)
+        assert not api.calls
+        assert (
+            controller.state["layers"]["71:1"]["storage"][0]["path"]
+            == storage[0]["path"]
+        )
         assert all(Path(part["path"]).is_file() for part in storage)
         assert project.mapLayer(completed[0][0]).source().startswith(storage[0]["path"])
     finally:
@@ -190,3 +197,4 @@ def test_existing_saved_result_paths_are_reused(client, local_api, wait_for, tmp
         project.clear()
         sip.delete(controller)
         sip.delete(project)
+        sip.delete(session)

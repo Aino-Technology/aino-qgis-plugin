@@ -5,10 +5,9 @@ import pytest
 from qgis.core import QgsProject
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QLabel
 
 from src.main_tab import OsmParserDialogMain
-from tests.test_analysis_controller import state
+from tests.test_analysis_controller import Clock, state
 from tests.test_api_client import token
 from tests.test_request_controller import ready
 from tests.test_request_controller import request_dialog as _request_dialog
@@ -18,18 +17,16 @@ request_dialog = _request_dialog
 
 @pytest.mark.parametrize(
     "mode, guidance",
-    [(1, "Use current view"), (2, "boundary layer"), (3, "Pick on map")],
+    [(1, "Use this view"), (2, "boundary layer"), (3, "Pick on map")],
 )
 def test_manual_area_validation_remains_actionable(request_dialog, mode, guidance):
     dialog, _, api = request_dialog
     dialog.area_mode.setCurrentIndex(mode)
     dialog.send_osm_request("parks")
     assert not api.calls
-    displayed = "\n".join(
-        label.text() for label in dialog.analysis_panel.findChildren(QLabel)
-    )
-    assert guidance in displayed, displayed
-    assert dialog.currentWidget() is dialog.inputs_tab
+    assert guidance in dialog.request_status_label.text()
+    assert not dialog.request_status_label.isHidden()
+    assert dialog.currentWidget() is dialog.main_tab
 
 
 @pytest.mark.parametrize("failure", ["http", "invalid", "save"])
@@ -72,6 +69,28 @@ def test_failed_final_manifest_has_enabled_retry(
     assert dialog.analysis_controller.state["results"]["task_id"] == task
     assert dialog.analysis_controller.state["start_intent"] == before["start_intent"]
     assert sum(c[1] == "/integrations/qgis/analyses" for c in api.calls) == 1
+
+
+def test_resume_retries_final_manifest_after_streaming(request_dialog):
+    dialog, _, api = request_dialog
+    clock = Clock()
+    dialog.analysis_controller.polling.scheduler = clock
+    task = str(uuid4())
+    dialog.analysis_controller.restore(task)
+    api.answer(state(task, results_revision=1))
+    api.answer({"task_id": task, "layers": [], "final": False})
+    clock.fire()
+    api.answer(state(task, 2, "completed", results_ready=True, results_revision=1))
+    api.answer(status=503)
+    assert "Resume" in dialog.analysis_panel.notice.text()
+    assert dialog.analysis_resume.isEnabled()
+    count = len(api.calls)
+    dialog.analysis_resume.click()
+    assert [call[:3] for call in api.calls[count:]] == [
+        ("GET", f"/integrations/qgis/analyses/{task}/results?partial=1", None)
+    ]
+    api.answer({"task_id": task, "layers": [], "final": True})
+    assert not dialog.analysis_resume.isEnabled()
 
 
 def test_unsubmitted_layer_choice_survives_plugin_reopen(request_dialog):

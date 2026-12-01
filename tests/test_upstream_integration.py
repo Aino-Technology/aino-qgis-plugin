@@ -65,7 +65,7 @@ def test_login_banner_replacements_and_trimmed_async_login(client, local_api, wa
                     }
                 ]
             },
-            "0/20 analyses",
+            "0 of 20 analyses left",
         ),
         (
             {

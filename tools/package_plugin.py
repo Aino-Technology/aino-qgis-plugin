@@ -13,6 +13,8 @@ FILES = (
     "icon.svg",
     "Welcome.svg",
     "LICENSE",
+    "README.md",
+    "SECURITY.md",
 )
 EXTENSIONS = {".py", ".ui", ".svg", ".png", ".qss"}
 

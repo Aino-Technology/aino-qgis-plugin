@@ -1,3 +1,17 @@
+# Aino QGIS 0.5.1 — one-screen panel
+
+The panel fits on one screen: the prompt comes first, then compact area chips and one **Run analysis** button (Ctrl+Enter). While the analysis runs, the status shows the current step with a spinner, the elapsed time and step N of M, then **Downloading results** and **Adding layers to the map**. Earlier analyses stay as collapsed cards, newest first, with the report, area, steps and notes under Details.
+
+When an account billed in credits has none left, the panel says so and offers **Top up credits** before a run and when an analysis pauses or is rejected. Reports show bold text and lists; links and images in reports are not opened. **Open in Aino**, **Help center** and **Book a call** links sit at the bottom of the panel, and Open in Aino opens only aino.world addresses. The Plugins menu entry is now **Aino** instead of OSM Parser.
+
+# Aino QGIS 0.5.0 — streamed analysis layers
+
+Layers appear in **Aino layers (in progress)** as analysis steps finish. The Analysis tab shows how many layers are on the map. If the analysis fails or is cancelled, the layers already delivered stay on the map. When the final results arrive, the plugin groups the layers by purpose and lists any layers the service could not deliver.
+
+QGIS retries interrupted result requests while the analysis runs. If the final request fails, use **Resume / retry saved request** to fetch the final results. Older servers continue to deliver layers at the end of the analysis.
+
+The no-credits notice appears for accounts billed in credits when their known balance is zero or below. Legacy plans no longer see a false warning.
+
 # Aino QGIS 0.4.0 — credits guidance
 
 When the account has no credits, the request tab says so before the first GO and shows **Add credits**. The same button appears when a submission is rejected for insufficient credits or when a running analysis pauses waiting for credits. It opens the Aino credits page in the browser; the credit balance is re-read when QGIS becomes active again. A paused analysis continues on its own once credits are added.

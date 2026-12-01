@@ -158,8 +158,7 @@ class AnalysisController(QObject):
                 self.results_ready.emit(copy.deepcopy(self.state["results"]))
             latest = self.state.get("latest") or {}
             if latest.get("status") in TERMINAL:
-                if latest.get("results_ready") and self.state.get("results") is None:
-                    self._results()
+                self._refresh_results()
             else:
                 self.polling.watch(self.state["task_id"])
         elif self.state.get("start_intent"):
@@ -264,8 +263,22 @@ class AnalysisController(QObject):
             return
         self.status.emit("")
         self.changed.emit(copy.deepcopy(self.state))
-        if data.get("results_ready") and self.state.get("results") is None:
-            self._results()
+        self._refresh_results()
+
+    def _refresh_results(self):
+        latest = self.state.get("latest") or {}
+        results = self.state.get("results")
+        revision = latest.get("results_revision")
+        if type(revision) is not int:
+            if latest.get("results_ready") and results is None:
+                self._results()
+            return
+        if revision > self.state.get("results_revision", 0) or (
+            latest.get("status") in TERMINAL
+            and latest.get("results_ready")
+            and (results is None or results.get("final", True) is False)
+        ):
+            self._results(partial=True)
 
     def submit_action(self, action):
         self._scope()
@@ -326,36 +339,45 @@ class AnalysisController(QObject):
     def cancel(self):
         self.submit_action({"kind": "cancel", "payload": {}})
 
-    def _results(self):
+    def _results(self, partial: bool = False):
         if any(handle.pending for handle in self._handles):
             return
         task = self.state["task_id"]
+        latest = self.state["latest"]
+        generation = self.generation
 
         def complete(response):
-            if not response.ok:
+            if response.ok:
+                data = response.data
+                if (
+                    not isinstance(data, dict)
+                    or data.get("task_id") != task
+                    or not isinstance(data.get("layers"), list)
+                ):
+                    raise ValueError("Invalid result manifest")
+                previous = self.state
+                self.state = {**previous, "results": copy.deepcopy(data)}
+                if partial:
+                    self.state["results_revision"] = latest["results_revision"]
+                try:
+                    self._save()
+                except (OSError, ValueError, KeyError, TypeError):
+                    self.state = previous
+                    raise
+                self.changed.emit(copy.deepcopy(self.state))
+                self.results_ready.emit(copy.deepcopy(data))
+            elif not partial or latest.get("status") in TERMINAL:
                 self._notice(
                     "Results unavailable. Resume to fetch them again.",
                     "results_response_unavailable",
                     response.status,
                 )
-                return
-            data = response.data
-            if (
-                not isinstance(data, dict)
-                or data.get("task_id") != task
-                or not isinstance(data.get("layers"), list)
-            ):
-                raise ValueError("Invalid result manifest")
-            self.state["results"] = copy.deepcopy(data)
-            try:
-                self._save()
-            except (OSError, ValueError, KeyError, TypeError):
-                self.state.pop("results", None)
-                raise
-            self.changed.emit(copy.deepcopy(self.state))
-            self.results_ready.emit(copy.deepcopy(data))
+            # Polling may have advanced or stopped at a terminal state during this GET.
+            if generation == self.generation and self.state["latest"] is not latest:
+                self._refresh_results()
 
-        self._send("GET", f"/integrations/qgis/analyses/{task}/results", None, complete)
+        path = f"/integrations/qgis/analyses/{task}/results"
+        self._send("GET", path + ("?partial=1" if partial else ""), None, complete)
 
     def pause(self):
         self.generation += 1
