@@ -162,6 +162,13 @@ def credits_left(response):
     return None
 
 
+def credits_exhausted(response) -> bool:
+    if (response or {}).get("billing_regime") != "credits":
+        return False
+    left = credits_left(response)
+    return left is not None and left <= 0
+
+
 def analysis_limits_text(response):
     fallback = "Aino checks credits and limits on submission."
     limits = (response or {}).get("limits", [])
@@ -174,5 +181,5 @@ def analysis_limits_text(response):
             return "Unlimited analysis requests"
         left, total = limit.get("left_amount"), limit.get("total_amount")
         if left is not None and total is not None:
-            return f"{left}/{total} analyses — Aino checks credits on submission."
+            return f"{left:,} of {total:,} analyses left".replace(",", "\u202f")
     return fallback

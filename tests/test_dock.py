@@ -144,11 +144,11 @@ def test_native_dock_hide_returns_main_canvas_tool(client, qgis_app):
     content.set_account_email(email)
     qgis_app.processEvents()
     label = content.account_email_label
-    assert label.text().replace("\u200b", "") == email
+    assert "…" in label.text()
     assert label.toolTip() == email
+    assert label.accessibleName() == email
     assert label.textFormat() == Qt.TextFormat.PlainText
-    assert label.heightForWidth(label.width()) > label.fontMetrics().height()
-    assert label.height() >= label.heightForWidth(label.width())
+    assert not label.wordWrap()
     assert content.sign_out_button.geometry().right() < content.account_widget.width()
     previous = QgsMapToolPan(canvas)
     canvas.setMapTool(previous)

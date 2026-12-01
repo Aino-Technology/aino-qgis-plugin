@@ -31,13 +31,14 @@ IDENTITY_KEYS = (
 
 PURPOSE_GROUP_KEY = "aino/result-purpose"
 PURPOSE_GROUPS = {
+    "pending": "Aino layers (in progress)",
     "result": "Aino results",
     "reference": "Aino reference layers",
     "unverified": "Aino unverified layers",
 }
 
 
-def _purpose(result):
+def layer_purpose(result):
     value = result.get("purpose")
     return value if value in PURPOSE_GROUPS else "unverified"
 
@@ -81,6 +82,43 @@ def _write_provenance(path, provenance):
         sync_directory(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def set_layer_purpose(project, layer_id: str, purpose: str) -> None:
+    layer = project.mapLayer(layer_id)
+    if layer is None:
+        return
+    provenance = json.loads(layer.customProperty(PROVENANCE_KEY))
+    legacy = "purpose" not in provenance
+    path = Path(layer.source().split("|", 1)[0]).with_suffix(".provenance.json")
+    if path.exists():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if any(saved.get(key) != provenance[key] for key in IDENTITY_KEYS):
+            raise ValueError("Persistent output identity changed")
+        if saved.get("purpose") != purpose:
+            _write_provenance(path, dict(saved, purpose=purpose))
+    else:
+        _write_provenance(path, dict(provenance, purpose=purpose))
+    if provenance.get("purpose") != purpose:
+        layer.setCustomProperty(
+            PROVENANCE_KEY, canonical_bytes(dict(provenance, purpose=purpose)).decode()
+        )
+    _place(project, layer, purpose, legacy=legacy)
+
+
+def retire_layer(project, layer_id: str) -> bool:
+    layer = project.mapLayer(layer_id)
+    if layer is not None:
+        if layer.isEditable() and layer.isModified():
+            return False
+        project.removeMapLayer(layer_id)
+    return True
+
+
+def drop_empty_group(project, purpose: str) -> None:
+    for group in project.layerTreeRoot().findGroups():
+        if group.customProperty(PURPOSE_GROUP_KEY) == purpose and not group.children():
+            group.parent().removeChildNode(group)
 
 
 def existing_parts(project, result):
@@ -163,7 +201,7 @@ def _open(project, result, storage, reference):
 def _provenance(result, part, part_ids, baseline):
     provenance = {key: result[key] for key in IDENTITY_KEYS}
     provenance.update(
-        purpose=_purpose(result),
+        purpose=layer_purpose(result),
         field_schema=result["field_schema"],
         part_id=part["part_id"],
         part_ids=part_ids,
@@ -272,31 +310,17 @@ def _register(project, staging, layers, found, result, storage, baselines):
                 raise ValueError("Persistent output identity changed")
         else:
             provenance = _provenance(result, part, part_ids, by_id[layer.id()])
-        provenance["purpose"] = _purpose(result)
+        provenance["purpose"] = layer_purpose(result)
         _write_provenance(provenance_path, provenance)
         layer.setCustomProperty(PROVENANCE_KEY, canonical_bytes(provenance).decode())
         project.addMapLayer(staging.takeMapLayer(layer), False)
-        _place(project, layer, _purpose(result))
+        _place(project, layer, layer_purpose(result))
         found[part["part_id"]] = layer.id()
     for part in storage:
         layer = project.mapLayer(found[part["part_id"]])
         if layer.id() not in reused_ids:
             continue
-        provenance = json.loads(layer.customProperty(PROVENANCE_KEY))
-        legacy = "purpose" not in provenance
-        provenance["purpose"] = _purpose(result)
-        provenance_path = Path(layer.source().split("|", 1)[0]).with_suffix(
-            ".provenance.json"
-        )
-        if provenance_path.exists():
-            saved = json.loads(provenance_path.read_text(encoding="utf-8"))
-            if any(saved.get(key) != result[key] for key in IDENTITY_KEYS):
-                raise ValueError("Persistent output identity changed")
-            if saved.get("purpose") != _purpose(result):
-                saved["purpose"] = _purpose(result)
-                _write_provenance(provenance_path, saved)
-        layer.setCustomProperty(PROVENANCE_KEY, canonical_bytes(provenance).decode())
-        _place(project, layer, _purpose(result), legacy=legacy)
+        set_layer_purpose(project, layer.id(), layer_purpose(result))
     return [found[part_id] for part_id in part_ids]
 
 

@@ -521,8 +521,10 @@ def test_controller_layer_add_before_journal_recovery_and_scope(
             kwargs.get("imports", {})
             .get("tasks", {})
             .get(manifest["task_id"], {})
+            .get("layers", {})
+            .get("71:1", {})
             .get("status")
-            == "complete"
+            == "imported"
         ):
             raise OSError("simulated layer-add-before-journal-save crash")
         return original(*args, **kwargs)
@@ -1761,3 +1763,576 @@ def test_new_result_groups_render_above_existing_basemap(qgis_app, tmp_path, pur
         assert project.layerTreeRoot().layerOrder() == order
     finally:
         project.clear()
+
+
+@pytest.fixture
+def stream(qgis_app, tmp_path, monkeypatch, wait_for):
+    from types import SimpleNamespace
+
+    from qgis.PyQt import sip
+
+    from src.project_sync.recovery import RecoveryJournal, project_identity
+    from src.results.controller import ResultController
+    from src.results.download import ResultDownloader
+    from src.results.storage import build_storage
+    from src.session import Session
+    from tests.test_analysis_controller import Api
+    from tests.test_api_client import token
+
+    project = QgsProject()
+    identity = project_identity(project)
+    session = Session()
+    session.set_access_token(token())
+    journal = RecoveryJournal(tmp_path)
+    task_id = str(uuid4())
+    api = Api(session)
+    downloads = []
+    runtime = SimpleNamespace(
+        project=project,
+        journal=journal,
+        task_id=task_id,
+        downloads=downloads,
+        data=document(GEOMETRIES[0]),
+        identity=identity,
+        session=session,
+        one=result(purpose="pending"),
+        two={**result(purpose="pending"), "dataset_id": 72, "name": "Roads"},
+    )
+
+    def download(self, task, manifest, target, callback):
+        outputs = []
+        for item in manifest["layers"]:
+            assert (item["account_id"], item["client_project_id"], item["task_id"]) == (
+                session.account_id,
+                identity,
+                task_id,
+            )
+            downloads.append((item["dataset_id"], item["version"]))
+            path = write(tmp_path, runtime.data)
+            outputs.append(dict(result=item, storage=build_storage(path, item)))
+        callback(outputs, "")
+
+    def restart(saved_project=None):
+        nonlocal project
+        if hasattr(runtime, "controller"):
+            runtime.controller.close()
+            sip.delete(runtime.controller)
+        if saved_project is not None:
+            project.clear()
+            sip.delete(project)
+            runtime.project = project = QgsProject()
+            assert project.read(str(saved_project))
+        runtime.controller = ResultController(api, journal, project)
+
+    def deliver(*layers, final=False, **fields):
+        runtime.controller.start(
+            dict(task_id=task_id, layers=list(layers), final=final, **fields),
+            17,
+            reference(),
+        )
+        wait_for(lambda: not runtime.controller.active)
+        return journal.load(identity, session.account_id)["imports"]["tasks"][task_id]
+
+    monkeypatch.setattr(ResultDownloader, "download_results", download)
+    runtime.restart = restart
+    runtime.deliver = deliver
+    restart()
+    yield runtime
+    runtime.controller.close()
+    sip.delete(runtime.controller)
+    project.clear()
+    sip.delete(project)
+    sip.delete(session)
+
+
+def test_second_manifest_imports_only_new_layer(stream):
+    stream.deliver(stream.one)
+    (first_id,) = stream.project.mapLayers()
+    state = stream.deliver(stream.one, stream.two)
+    assert state["layers"]["71:1"]["layer_ids"] == [first_id]
+    assert len(stream.project.mapLayers()) == 2
+    assert stream.downloads == [(71, 1), (72, 1)]
+    assert stream.controller.presentation["imported_names"] == ["Output", "Roads"]
+
+
+@pytest.mark.parametrize("stage", ["download", "import"])
+def test_new_manifest_keeps_matching_in_flight_layer(
+    stream, monkeypatch, wait_for, stage
+):
+    controller = stream.controller
+    downloader = controller.downloader
+    download = downloader.download_results
+    held = []
+    if stage == "download":
+        monkeypatch.setattr(
+            downloader, "download_results", lambda *args: held.append(args)
+        )
+    added = []
+    stream.project.layersAdded.connect(
+        lambda layers: added.extend(layer.id() for layer in layers)
+    )
+    obsolete = dict(stream.two, dataset_id=73)
+    controller.start(
+        dict(task_id=stream.task_id, final=False, layers=[stream.one, obsolete]),
+        17,
+        reference(),
+    )
+    generation = downloader.generation
+    job = controller.job
+    if stage == "download":
+        assert len(held) == 1
+    else:
+        assert job is not None
+
+    for final in (False, True):
+        current = dict(stream.one, purpose="result" if final else "pending")
+        controller.start(
+            dict(task_id=stream.task_id, final=final, layers=[stream.two, current]),
+            17,
+            reference(),
+        )
+        assert downloader.generation == generation
+        assert controller.job is job
+
+    if stage == "download":
+        (request,) = held
+        monkeypatch.setattr(downloader, "download_results", download)
+        download(*request)
+    wait_for(lambda: not controller.active)
+    assert controller.presentation["status"] == "complete"
+    assert stream.downloads == [(71, 1), (72, 1)]
+    assert len(added) == 2 and set(added) == set(stream.project.mapLayers())
+    assert (
+        stream.project.layerTreeRoot().findLayer(added[0]).parent().name()
+        == "Aino results"
+    )
+
+
+def test_close_disconnects_remaining_signals_after_one_was_disconnected(stream):
+    controller = stream.controller
+    project = stream.project
+    project.aboutToBeCleared.disconnect(controller._before_clear)
+    controller.close()
+    for signal, slot in (
+        (project.cleared, controller._cleared),
+        (project.layersRemoved, controller._layers_removed),
+        (project.layersAdded, controller._watch_layers),
+        (stream.session.account_changed, controller._account_changed),
+    ):
+        with pytest.raises(TypeError):
+            signal.disconnect(slot)
+
+
+def test_only_final_manifest_completes_import(stream):
+    imported, completed = [], []
+    stream.controller.layers_imported.connect(imported.append)
+    stream.controller.completed.connect(completed.append)
+    stream.deliver(stream.one, stream.two)
+    assert stream.controller.presentation["status"] == "streaming"
+    assert len(imported) == 1 and set(imported[0]) == set(stream.project.mapLayers())
+    assert not completed
+    stream.deliver(stream.one, stream.two, final=True)
+    assert stream.controller.presentation["status"] == "complete"
+    assert len(completed) == 1 and set(completed[0]) == set(stream.project.mapLayers())
+
+
+def test_final_manifest_moves_layers_to_purpose_groups(stream):
+    stream.deliver(stream.one, stream.two)
+    ids = list(stream.project.mapLayers())
+    root = stream.project.layerTreeRoot()
+    assert all(
+        root.findLayer(i).parent().name() == "Aino layers (in progress)" for i in ids
+    )
+    state = stream.deliver(
+        dict(stream.one, purpose="result"),
+        dict(stream.two, purpose="unverified"),
+        final=True,
+        skipped=[dict(dataset_id=73, name="Parks", error="unavailable")],
+    )
+    assert state["final"] is True
+    assert stream.controller.presentation["skipped"] == ["Parks"]
+    assert not root.findGroup("Aino layers (in progress)")
+    assert list(stream.project.mapLayers()) == ids and len(stream.downloads) == 2
+    for key, group in [("71:1", "Aino results"), ("72:1", "Aino unverified layers")]:
+        entry = state["layers"][key]
+        layer = stream.project.mapLayer(entry["layer_ids"][0])
+        assert root.findLayer(layer.id()).parent().name() == group
+        assert (
+            json.loads(layer.customProperty(PROVENANCE_KEY))["purpose"]
+            == entry["purpose"]
+        )
+        path = Path(entry["storage"][0]["path"]).with_suffix(".provenance.json")
+        assert json.loads(path.read_text())["purpose"] == entry["purpose"]
+
+
+def test_new_version_replaces_layer(stream, monkeypatch):
+    stream.deliver(stream.one)
+    (old,) = stream.project.mapLayers().values()
+    old_id, path = old.id(), Path(old.source().split("|")[0])
+    writes = []
+    save = stream.journal.update_sections
+
+    def record(*args, imports):
+        writes.append(imports["tasks"][stream.task_id]["layers"]["71:1"]["status"])
+        save(*args, imports=imports)
+
+    monkeypatch.setattr(stream.journal, "update_sections", record)
+    state = stream.deliver(dict(stream.one, version=2))
+    assert "removed_by_user" not in writes
+    assert stream.project.mapLayer(old_id) is None and path.is_file()
+    assert state["layers"]["71:1"]["status"] == "retired"
+    assert state["layers"]["71:2"]["layer_ids"] == list(stream.project.mapLayers())
+
+
+def test_retire_keeps_layer_with_unsaved_edits(stream):
+    stream.deliver(stream.one)
+    (layer,) = stream.project.mapLayers().values()
+    assert layer.startEditing()
+    feature = next(layer.getFeatures())
+    assert layer.changeAttributeValue(
+        feature.id(), logical_index(layer, "Name"), "edited"
+    )
+    stream.deliver(dict(stream.one, version=2))
+    assert len(stream.project.mapLayers()) == 2 and layer.isModified()
+    assert next(layer.getFeatures())[logical_index(layer, "Name")] == "edited"
+    layer.rollBack()
+
+
+def test_interrupted_retire_retries_remaining_geometry_parts(stream, monkeypatch):
+    from src.results import controller
+
+    stream.data["features"].extend(document(GEOMETRIES[2])["features"])
+    entries = stream.deliver(stream.one, stream.two)["layers"]
+    first, second = entries["71:1"]["layer_ids"]
+    other_part = entries["72:1"]["layer_ids"][0]
+    retire = controller.retire_layer
+
+    def interrupt(project, layer_id):
+        result = retire(project, layer_id)
+        # A concurrent user removal persists the journal during retirement.
+        project.removeMapLayer(other_part)
+        stream.controller.pause()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(controller, "retire_layer", interrupt)
+        interrupted = stream.deliver(stream.two)["layers"]
+    assert stream.project.mapLayer(first) is None and stream.project.mapLayer(second)
+    assert interrupted["71:1"]["status"] != "retired"
+    assert other_part not in interrupted["72:1"]["layer_ids"]
+    stream.restart()
+    retired = stream.deliver(stream.two)["layers"]["71:1"]
+    assert retired["status"] == "retired" and retired["layer_ids"] == []
+    assert stream.project.mapLayer(second) is None
+
+
+@pytest.mark.parametrize("restart_before_removal", [False, True])
+def test_user_removed_layer_is_not_resurrected(stream, restart_before_removal):
+    stream.deliver(stream.one)
+    if restart_before_removal:
+        stream.restart()
+    stream.project.removeMapLayer(next(iter(stream.project.mapLayers())))
+    saved = stream.journal.load(stream.identity, stream.session.account_id)
+    assert (
+        saved["imports"]["tasks"][stream.task_id]["layers"]["71:1"]["status"]
+        == "removed_by_user"
+    )
+    state = stream.deliver(stream.one, stream.two, final=True)
+    assert state["layers"]["71:1"]["status"] == "removed_by_user"
+    stream.restart()
+    stream.deliver(stream.one, stream.two, final=True)
+    assert len(stream.project.mapLayers()) == 1
+    assert stream.downloads == [(71, 1), (72, 1)]
+
+
+def test_layers_missing_after_unsaved_restart_are_reimported(stream, tmp_path):
+    path = tmp_path / "before-import.qgz"
+    assert stream.project.write(str(path))
+    first = stream.deliver(stream.one, stream.two)
+    original_ids = set(stream.project.mapLayers())
+    stream.restart(path)
+    assert not stream.project.mapLayers()
+
+    restored = stream.deliver(stream.one, stream.two)
+    restored_ids = set(stream.project.mapLayers())
+    assert len(restored_ids) == 2 and restored_ids.isdisjoint(original_ids)
+    for key, entry in restored["layers"].items():
+        assert entry["status"] == "imported"
+        (layer_id,) = entry["layer_ids"]
+        assert (
+            stream.project.mapLayer(layer_id).source().split("|")[0]
+            == first["layers"][key]["storage"][0]["path"]
+        )
+    stream.deliver(stream.one, stream.two, final=True)
+    assert set(stream.project.mapLayers()) == restored_ids
+    assert stream.downloads == [(71, 1), (72, 1)]
+
+
+@pytest.mark.parametrize("cache_available", [True, False])
+def test_restart_preserves_removed_geometry_part(stream, tmp_path, cache_available):
+    path = tmp_path / "before-split-output.qgz"
+    assert stream.project.write(str(path))
+    stream.data["features"].extend(document(GEOMETRIES[2])["features"])
+    entry = stream.deliver(stream.one)["layers"]["71:1"]
+    removed_id, kept_id = entry["layer_ids"]
+    kept_part = entry["storage"][1]
+    stream.project.removeMapLayer(removed_id)
+    assert set(stream.project.mapLayers()) == {kept_id}
+    stream.restart(path)
+    if not cache_available:
+        Path(kept_part["path"]).unlink()
+    restored = stream.deliver(stream.one)["layers"]["71:1"]
+    assert len(stream.project.mapLayers()) == len(restored["layer_ids"]) == 1
+    assert [part["part_id"] for part in restored["storage"]] == [kept_part["part_id"]]
+    assert len(stream.downloads) == (1 if cache_available else 2)
+
+
+def test_live_part_removal_during_recovery_keeps_only_the_missing_part(
+    stream, monkeypatch, wait_for
+):
+    from src.results.importer import ImportJob
+
+    stream.data["features"].extend(document(GEOMETRIES[2])["features"])
+    entry = stream.deliver(stream.one)["layers"]["71:1"]
+    missing, present = entry["layer_ids"]
+    stream.controller.close()
+    stream.project.removeMapLayer(missing)
+    stream.restart()
+
+    start_job = ImportJob.start
+    with monkeypatch.context() as patch:
+        patch.setattr(ImportJob, "start", lambda self: None)
+        stream.controller.start(
+            dict(task_id=stream.task_id, layers=[stream.one], final=False),
+            17,
+            reference(),
+        )
+        interrupted = stream.controller.job
+        assert interrupted is not None
+    stream.project.removeMapLayer(present)
+    if stream.controller.job is interrupted:
+        start_job(interrupted)
+    wait_for(lambda: not stream.controller.active)
+    restored = stream.journal.load(stream.identity, stream.session.account_id)[
+        "imports"
+    ]["tasks"][stream.task_id]["layers"]["71:1"]
+    assert restored["status"] == "imported"
+    assert list(stream.project.mapLayers()) == restored["layer_ids"]
+    assert [part["part_id"] for part in restored["storage"]] == [
+        entry["storage"][0]["part_id"]
+    ]
+
+
+def test_restart_mid_stream_imports_only_missing(stream, tmp_path):
+    stream.deliver(stream.one)
+    (first_id,) = stream.project.mapLayers()
+    path = str(tmp_path / "partial.qgz")
+    assert stream.project.write(path)
+    stream.project.clear()
+    saved = stream.journal.load(stream.identity, stream.session.account_id)
+    assert (
+        saved["imports"]["tasks"][stream.task_id]["layers"]["71:1"]["status"]
+        == "imported"
+    )
+    assert stream.project.read(path)
+    stream.restart()
+    state = stream.deliver(stream.one, stream.two)
+    assert state["layers"]["71:1"]["layer_ids"] == [first_id]
+    assert len(stream.project.mapLayers()) == 2
+    assert stream.downloads == [(71, 1), (72, 1)]
+
+
+@pytest.mark.parametrize("switch", ["project", "account"])
+def test_late_download_after_scope_switch_is_ignored(stream, monkeypatch, switch):
+    from src.project_sync.recovery import replace_project_identity
+    from tests.test_api_client import token
+
+    original = stream.controller.downloader.download_results
+    deferred = []
+
+    def hold(task, manifest, target, callback):
+        original(
+            task,
+            manifest,
+            target,
+            lambda outputs, error: deferred.append(lambda: callback(outputs, error)),
+        )
+
+    monkeypatch.setattr(stream.controller.downloader, "download_results", hold)
+    stream.controller.start(
+        dict(task_id=stream.task_id, layers=[stream.one], final=False), 17, reference()
+    )
+    original_account = stream.session.account_id
+    saved = stream.journal.load(stream.identity, original_account)
+    identity = stream.identity
+    if switch == "project":
+        identity = replace_project_identity(stream.project)
+    else:
+        stream.session.set_access_token(token("account-b"))
+    deferred[0]()
+    assert stream.controller.job is None and not stream.project.mapLayers()
+    assert stream.journal.load(identity, stream.session.account_id) is None
+    assert stream.journal.load(stream.identity, original_account) == saved
+
+
+def test_content_hash_change_fails_only_that_layer(stream):
+    stream.deliver(stream.one)
+    (original_id,) = stream.project.mapLayers()
+    state = stream.deliver(dict(stream.one, content_hash="different"), stream.two)
+    assert state["layers"]["71:1"]["status"] == "failed"
+    assert state["layers"]["71:1"]["content_hash"] == stream.one["content_hash"]
+    assert (
+        stream.project.mapLayer(original_id)
+        and state["layers"]["72:1"]["status"] == "imported"
+    )
+    assert stream.controller.presentation["diagnostic"]["code"] == "import_failed"
+    assert stream.downloads == [(71, 1), (72, 1)]
+
+
+def test_hash_conflict_is_reported_once_while_streaming_and_again_at_final(stream):
+    failures = []
+    stream.controller.failed.connect(failures.append)
+    stream.deliver(stream.one)
+    conflict = dict(stream.one, content_hash="different")
+    stream.deliver(conflict)
+    assert len(failures) == 1 and "content hash changed" in failures[0]
+    state = stream.deliver(conflict, stream.two)
+    assert len(failures) == 1
+    assert stream.controller.presentation["status"] == "streaming"
+    assert state["layers"]["71:1"]["status"] == "failed"
+    assert state["layers"]["72:1"]["status"] == "imported"
+    stream.deliver(conflict, stream.two, final=True)
+    assert len(failures) == 2 and failures[1] == failures[0]
+    assert stream.controller.presentation["diagnostic"] == {"code": "import_failed"}
+
+
+@pytest.mark.parametrize("status", ["complete", "importing"])
+def test_legacy_journal_migration(stream, status, wait_for):
+    stream.journal.update_sections(
+        stream.identity,
+        stream.session.account_id,
+        imports={
+            "tasks": {
+                stream.task_id: {
+                    "project_id": 17,
+                    "manifest_hash": "old",
+                    "status": status,
+                    "layer_ids": ["unmapped"],
+                    "outputs": [{"result": stream.one, "storage": []}],
+                }
+            }
+        },
+    )
+    stream.controller.start(
+        dict(task_id=stream.task_id, layers=[stream.one]), 17, reference()
+    )
+    wait_for(lambda: not stream.controller.active)
+    state = stream.journal.load(stream.identity, stream.session.account_id)["imports"][
+        "tasks"
+    ][stream.task_id]
+    entry = state["layers"]["71:1"]
+    assert set(state) == {"project_id", "final", "layers"} and state["final"] is True
+    assert entry["status"] == "imported"
+    if status == "complete":
+        assert entry["layer_ids"] == [] and not stream.downloads
+    else:
+        assert len(entry["layer_ids"]) == 1 and stream.downloads == [(71, 1)]
+
+
+def test_restarted_download_ignores_previous_queued_advance(qgis_app, tmp_path):
+    from src.results.download import ResultDownloader
+    from src.session import Session
+    from tests.test_analysis_controller import Api
+    from tests.test_api_client import token
+
+    session = Session()
+    session.set_access_token(token())
+    api = Api(session)
+    downloader = ResultDownloader(api)
+    item = result()
+    try:
+        for version in (1, 2):
+            downloader.download_results(
+                item["task_id"],
+                {"layers": [dict(item, version=version)]},
+                str(tmp_path),
+                lambda *_: None,
+            )
+            if version == 1:
+                # The prepared output still has a queued Qt callback when v2 starts.
+                downloader._prepared({"storage": []}, "", downloader.generation)
+        qgis_app.processEvents()
+        assert len(api.calls) == 2
+    finally:
+        downloader.close()
+
+
+def test_manifest_changes_hash_while_original_download_is_pending(stream, monkeypatch):
+    original = stream.controller.downloader.download_results
+    callbacks = []
+    monkeypatch.setattr(
+        stream.controller.downloader,
+        "download_results",
+        lambda *args: callbacks.append(args[-1]),
+    )
+    stream.controller.start(
+        dict(task_id=stream.task_id, final=False, layers=[stream.one]), 17, reference()
+    )
+    monkeypatch.setattr(stream.controller.downloader, "download_results", original)
+    state = stream.deliver(dict(stream.one, content_hash="different"), stream.two)
+    callbacks[0](None, "stale")
+    assert state["layers"]["71:1"]["content_hash"] == stream.one["content_hash"]
+    assert state["layers"]["71:1"]["status"] == "failed"
+    assert stream.downloads == [(72, 1)]
+    assert state["layers"]["72:1"]["status"] == "imported"
+
+
+def test_failed_download_continues_and_retry_only_downloads_missing(
+    stream, monkeypatch
+):
+    original = stream.controller.downloader.download_results
+
+    def fail_first(task, manifest, target, callback):
+        if manifest["layers"][0]["dataset_id"] == 71:
+            callback(None, "export unavailable")
+        else:
+            original(task, manifest, target, callback)
+
+    monkeypatch.setattr(stream.controller.downloader, "download_results", fail_first)
+    state = stream.deliver(stream.one, stream.two)
+    assert state["layers"]["71:1"]["status"] == "failed"
+    assert state["layers"]["72:1"]["status"] == "imported"
+    assert stream.controller.presentation["imported_names"] == ["Roads"]
+    monkeypatch.setattr(stream.controller.downloader, "download_results", original)
+    state = stream.deliver(stream.one, stream.two)
+    assert stream.downloads == [(72, 1), (71, 1)]
+    assert state["layers"]["71:1"]["status"] == "imported"
+
+
+@pytest.mark.parametrize("switch", ["project", "account"])
+def test_late_manifest_after_scope_switch_is_ignored(stream, switch):
+    from src.analysis.controller import AnalysisController
+    from src.project_sync.recovery import replace_project_identity
+    from tests.test_analysis_controller import Api, Clock, state
+    from tests.test_api_client import token
+
+    api = Api(stream.session)
+    analysis = AnalysisController(
+        api, journal=stream.journal, project=stream.project, scheduler=Clock()
+    )
+    analysis.results_ready.connect(
+        lambda manifest: stream.controller.start(manifest, 17, reference())
+    )
+    try:
+        analysis.restore(stream.task_id)
+        api.answer(state(stream.task_id, results_revision=1))
+        assert api.calls[-1][1].endswith("/results?partial=1")
+        if switch == "project":
+            replace_project_identity(stream.project)
+        else:
+            stream.session.set_access_token(token("account-b"))
+        api.answer(dict(task_id=stream.task_id, final=False, layers=[stream.one]))
+        assert not stream.downloads and not stream.project.mapLayers()
+        assert "imports" not in stream.journal.load(stream.identity, "account-a")
+    finally:
+        analysis.close()

@@ -10,6 +10,7 @@ from qgis.gui import QgsMapToolEmitPoint
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import Qt, pyqtSignal
 from qgis.PyQt.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
     QHBoxLayout,
@@ -24,10 +25,26 @@ from qgis.PyQt.QtWidgets import (
 from src.project_sync.area import capture_area
 from src.project_sync.area_preview import AreaPreview
 
+from .theme import LinkButton, muted_label, set_role
+
+MODE_TITLES = [
+    "From your request",
+    "Current map view",
+    "Selected polygons",
+    "Point and radius",
+]
+CHIP_LABELS = ["From prompt", "Map view", "Selection", "Point"]
+MODE_DESCRIPTIONS = [
+    "Aino finds the place you name in the request.",
+    "Pan the map, then press Use this view.",
+    "Select polygons on the map; they set the boundary.",
+    "Pick a point on the map and set a radius.",
+]
+
 
 class ManualAreaRequired(ValueError):
     GUIDANCE = {
-        1: "Press Use current view to confirm the analysis area",
+        1: "Press Use this view to confirm the analysis area",
         2: "Choose a boundary layer and select polygon features",
         3: "Press Pick on map to choose a point and set its radius",
     }
@@ -52,6 +69,8 @@ class AreaPanel(QWidget):
     """Keep explicit manual choices separate from optional vector input layers."""
 
     selection_changed = pyqtSignal()
+    # Text describing the area Aino resolved for the current analysis ("" = none).
+    resolved_area_changed = pyqtSignal(str)
 
     def __init__(self, canvas, project=None, parent=None):
         super().__init__(parent)
@@ -71,55 +90,74 @@ class AreaPanel(QWidget):
         self.zoomed_result = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel("Analysis area"))
-        self.mode = QComboBox()
-        self.mode.addItems(
-            [
-                "From your request",
-                "Current map view",
-                "Selected polygons",
-                "Point and radius",
-            ]
-        )
-        layout.addWidget(self.mode)
-        self.description = QLabel()
-        self.description.setWordWrap(True)
+        layout.setSpacing(6)
+        # The combo box stays the single source of truth for the area mode; the
+        # visible control is a row of small chips that drive it.
+        self.mode = QComboBox(self)
+        self.mode.addItems(MODE_TITLES)
+        self.mode.hide()
+        chips = QHBoxLayout()
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setSpacing(4)
+        self.chip_group = QButtonGroup(self)
+        self.chip_group.setExclusive(True)
+        for index, (text, tip) in enumerate(zip(CHIP_LABELS, MODE_DESCRIPTIONS)):
+            chip = set_role(QPushButton(text, self), "chip")
+            chip.setCheckable(True)
+            chip.setToolTip(tip)
+            chip.setAccessibleName("Analysis area: " + MODE_TITLES[index])
+            self.chip_group.addButton(chip, index)
+            chips.addWidget(chip)
+        chips.addStretch()
+        self.chip_group.idClicked.connect(self.mode.setCurrentIndex)
+        layout.addLayout(chips)
+        self.description = muted_label("", self)
         layout.addWidget(self.description)
-        self.use_view = QPushButton("Use current view")
-        self.use_view.clicked.connect(self.capture_view)
-        layout.addWidget(self.use_view)
-        self.polygons = QComboBox()
-        layout.addWidget(self.polygons)
-        self.polygon_count = QLabel()
-        layout.addWidget(self.polygon_count)
         row = QHBoxLayout()
-        self.pick = QPushButton("Pick on map")
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.use_view = set_role(QPushButton("Use this view", self), "chip")
+        self.use_view.clicked.connect(self.capture_view)
+        row.addWidget(self.use_view)
+        self.polygons = QComboBox(self)
+        row.addWidget(self.polygons, 1)
+        self.pick = set_role(QPushButton("Pick on map", self), "chip")
         self.pick.clicked.connect(self.pick_point)
         row.addWidget(self.pick)
-        self.radius = QDoubleSpinBox()
+        self.radius = QDoubleSpinBox(self)
         self.radius.setRange(0.01, 10000000)
         self.radius.setValue(1000)
         self.radius.setSuffix(" m")
+        self.radius.setToolTip("Radius around the point")
         row.addWidget(self.radius)
+        row.addStretch()
         layout.addLayout(row)
-        self.message = QLabel()
-        self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setWordWrap(True)
-        layout.addWidget(self.message)
-        self.show_area = QPushButton("Show area")
+        self.polygon_count = muted_label("", self)
+        layout.addWidget(self.polygon_count)
+        status = QHBoxLayout()
+        status.setContentsMargins(0, 0, 0, 0)
+        status.setSpacing(8)
+        self.message = muted_label("", self)
+        status.addWidget(self.message, 1)
+        self.show_area = LinkButton("Show on map", self)
         self.show_area.clicked.connect(self._show_area)
-        layout.addWidget(self.show_area)
-        self.empty_hint = QLabel(
-            "No map layers yet. Add a basemap, or use From your request and name a place."
+        status.addWidget(self.show_area, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(status)
+        # Kept for compatibility; an empty project needs no extra hint here.
+        self.empty_hint = QLabel(self)
+        self.empty_hint.hide()
+        self.layers_toggle = LinkButton("", self)
+        self.layers_toggle.setCheckable(True)
+        self.layers_toggle.setToolTip(
+            "Send whole vector layers from this project, with their current edits and styles"
         )
-        self.empty_hint.setWordWrap(True)
-        layout.addWidget(self.empty_hint)
-        self.basemap = QPushButton("Add OpenStreetMap basemap")
-        self.basemap.clicked.connect(self._add_basemap)
-        layout.addWidget(self.basemap)
-        layout.addWidget(QLabel("Input vector layers (optional; all features)"))
-        self.inputs = QListWidget()
+        self.layers_toggle.toggled.connect(self._layers_toggled)
+        layout.addWidget(self.layers_toggle)
+        self.inputs = QListWidget(self)
+        self.inputs.setMaximumHeight(120)
+        self.inputs.hide()
         layout.addWidget(self.inputs)
+        self.inputs.itemChanged.connect(lambda *_: self._update_layers_toggle())
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.polygons.currentIndexChanged.connect(self._polygon_changed)
         self.radius.valueChanged.connect(self._radius_changed)
@@ -155,47 +193,49 @@ class AreaPanel(QWidget):
 
     def set_resolved_area(self, area):
         self.resolved = copy.deepcopy(area)
+        self.resolved_area_changed.emit(self.resolved_text())
         if self.mode.currentIndex() == 0:
             self._display()
+
+    def resolved_text(self):
+        """One line about the area Aino resolved; shown with the analysis, not here."""
+        area = self.resolved
+        if not area:
+            return ""
+        return (
+            "Area: "
+            + (area["label"] if area.get("label") else "from your request")
+            + (
+                " · Place coverage (provider extent)"
+                if area.get("boundary_source") == "viewport"
+                else ""
+            )
+            + (f" · {area['radius_m']:g} m radius" if area.get("radius_m") else "")
+        )
 
     def _display(self):
         index = self.mode.currentIndex()
         area = self.resolved if index == 0 else self.confirmed.get(index)
         if self.preview:
             self.preview.set_area(area)
-        self.show_area.setVisible(bool(area))
+        # The resolved area belongs to the analysis card, not to the next request.
+        self.show_area.setVisible(bool(area) and index != 0)
         if index and area:
             self.message.setText(
                 "Using the selected area"
                 + (f" · {area['radius_m']:g} m around your point" if index == 3 else "")
             )
         elif index == 0:
-            self.message.setText(
-                "Area from your request"
-                + (" · " + area["label"] if area and area.get("label") else "")
-                + (
-                    " · Place coverage (provider extent)"
-                    if area and area.get("boundary_source") == "viewport"
-                    else ""
-                )
-                + (
-                    f" · {area['radius_m']:g} m radius"
-                    if area and area.get("radius_m")
-                    else ""
-                )
-            )
+            self.message.clear()
 
     def _mode_changed(self, *args):
         self.cancel_capture()
         index = self.mode.currentIndex()
-        self.description.setText(
-            [
-                "Name a place in your request. You do not need to position the map first.",
-                "Position the map, then press Use current view. Moving the map afterwards keeps your selection.",
-                "Only selected polygons define the boundary. Input layers are chosen separately.",
-                "Pick a point on the map, then set the geodesic radius in metres.",
-            ][index]
-        )
+        chip = self.chip_group.button(index)
+        if chip is not None and not chip.isChecked():
+            chip.setChecked(True)
+        self.description.setText(MODE_DESCRIPTIONS[index] if index else "")
+        self.description.setVisible(bool(index))
         self.use_view.setVisible(index == 1)
         self.polygons.setVisible(index == 2)
         self.polygon_count.setVisible(index == 2)
@@ -259,8 +299,26 @@ class AreaPanel(QWidget):
             self.polygons.setCurrentIndex(index)
         self.inputs.blockSignals(False)
         self.polygons.blockSignals(False)
-        self.empty_hint.setVisible(not bool(self.project.mapLayers()))
+        self._update_layers_toggle()
         self._polygon_changed()
+
+    def _update_layers_toggle(self):
+        total = self.inputs.count()
+        chosen = len(self.selected_input_ids())
+        if not total:
+            self.layers_toggle.setChecked(False)
+            self.layers_toggle.setEnabled(False)
+            return
+        self.layers_toggle.setEnabled(True)
+        arrow = "▾" if self.layers_toggle.isChecked() else "▸"
+        self.layers_toggle.setText(
+            f"{arrow} Include map layers"
+            + (f" · {chosen} of {total} selected" if chosen else f" ({total})")
+        )
+
+    def _layers_toggled(self, checked):
+        self.inputs.setVisible(checked)
+        self._update_layers_toggle()
 
     def _polygon_changed(self, *args):
         layer = self.project.mapLayer(self.polygons.currentData() or "")
@@ -269,6 +327,7 @@ class AreaPanel(QWidget):
             if layer
             else "No polygon layer available"
         )
+        self.polygon_count.setVisible(self.mode.currentIndex() == 2)
         if self.mode.currentIndex() != 2:
             return
         try:
@@ -498,14 +557,6 @@ class AreaPanel(QWidget):
             self.canvas.setExtent(bounds)
             self.canvas.refresh()
             self.zoomed_result = True
-
-    def _add_basemap(self):
-        from src.project_sync.area import add_osm_basemap
-
-        try:
-            add_osm_basemap(self.project, self.canvas)
-        except (ValueError, RuntimeError) as error:
-            self.message.setText(str(error))
 
     def close(self):
         self.cancel_capture()

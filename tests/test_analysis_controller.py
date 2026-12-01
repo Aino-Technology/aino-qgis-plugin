@@ -148,7 +148,122 @@ def test_revision_guard_and_close_never_cancel(setup):
     assert all(call[0] == "GET" for call in api.calls)
 
 
-def test_text_only_completion_fetches_full_report(setup):
+def test_growing_revision_fetches_partial_results_while_running(setup):
+    controller, api, clock, journal, project = setup
+    task = str(uuid4())
+    deliveries = []
+    controller.results_ready.connect(deliveries.append)
+    controller.restore(task)
+    layers = []
+    for revision in (1, 2):
+        api.answer(state(task, revision, "running", results_revision=revision))
+        assert api.calls[-1][:3] == (
+            "GET",
+            f"/integrations/qgis/analyses/{task}/results?partial=1",
+            None,
+        )
+        layers.append({"dataset_id": revision, "purpose": "pending"})
+        manifest = {"task_id": task, "layers": layers.copy(), "final": False}
+        api.answer(manifest)
+        assert deliveries[-1] == manifest and len(deliveries) == revision
+        saved = journal.load(project_identity(project), "account-a")["analysis"]
+        assert saved["results"] == manifest and saved["results_revision"] == revision
+        clock.fire()
+
+
+def test_same_revision_does_not_refetch(setup):
+    controller, api, clock, *_ = setup
+    task = str(uuid4())
+    controller.restore(task)
+    api.answer(state(task, results_revision=0))
+    assert len(api.calls) == 1
+    clock.fire()
+    api.answer(state(task, 2, results_revision=1))
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    api.answer({"task_id": task, "layers": [], "final": False})
+    clock.fire()
+    count = len(api.calls)
+    api.answer(state(task, 3, results_revision=1, results_ready=True))
+    assert len(api.calls) == count
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_terminal_with_non_final_results_fetches_final(setup, status):
+    controller, api, clock, _, project = setup
+    task = str(uuid4())
+    controller.restore(task)
+    api.answer(state(task, results_revision=1))
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    api.answer({"task_id": task, "layers": [], "final": False})
+    clock.fire()
+    api.answer(state(task, 2, status, results_revision=1, results_ready=True))
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    api.answer(status=503)
+    controller.bind(project)
+    controller.restore()
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    assert api.calls[-1][4].pending
+    api.answer({"task_id": task, "layers": [], "final": True})
+    count = len(api.calls)
+    controller.restore()
+    assert len(api.calls) == count and controller.state["results"]["final"] is True
+
+
+def test_running_partial_fetch_failures_retry_quietly_until_terminal(setup):
+    controller, api, clock, *_ = setup
+    task = str(uuid4())
+    notices, diagnostics = [], []
+    controller.status.connect(notices.append)
+    controller.diagnostic.connect(diagnostics.append)
+    controller.restore(task)
+    for revision in (1, 2):
+        api.answer(state(task, revision, results_revision=1))
+        assert api.calls[-1][1].endswith("/results?partial=1")
+        api.answer(status=503)
+        assert all("Resume" not in notice for notice in notices)
+        assert not diagnostics
+        clock.fire()
+    api.answer(state(task, 3, "failed", results_revision=1, results_ready=True))
+    api.answer(status=503)
+    assert notices[-1] == "Results unavailable. Resume to fetch them again."
+    assert diagnostics == [{"code": "results_response_unavailable", "http_status": 503}]
+
+
+def test_partial_fetch_failure_retries_on_next_revision(setup):
+    controller, api, clock, journal, project = setup
+    task = str(uuid4())
+    controller.restore(task)
+    api.answer(state(task, results_revision=1))
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    api.answer(status=503)
+    saved = journal.load(project_identity(project), "account-a")["analysis"]
+    assert saved.get("results_revision", 0) == 0 and saved.get("results") is None
+    clock.fire()
+    api.answer(state(task, 2, results_revision=2))
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    api.answer({"task_id": task, "layers": [], "final": False})
+    assert controller.state["results_revision"] == 2
+
+
+@pytest.mark.parametrize("first_status", [200, 503])
+def test_terminal_poll_during_partial_request_still_fetches_final(setup, first_status):
+    controller, api, clock, *_ = setup
+    task = str(uuid4())
+    controller.restore(task)
+    api.answer(state(task, results_revision=1))
+    assert api.calls[-1][1].endswith("/results?partial=1")
+    clock.fire()
+    api.answer(state(task, 2, "completed", results_revision=2, results_ready=True))
+    assert len(api.calls) == 3 and clock.callback is None
+    api.answer({"task_id": task, "layers": [], "final": False}, first_status, index=1)
+    expected_revision = 1 if first_status == 200 else 0
+    assert controller.state.get("results_revision", 0) == expected_revision
+    assert len(api.calls) == 4 and api.calls[-1][1].endswith("/results?partial=1")
+    api.answer({"task_id": task, "layers": [], "final": True})
+    assert controller.state["results_revision"] == 2
+
+
+def test_old_backend_without_revision_uses_plain_results(setup):
     controller, api, clock, journal, project = setup
     task = str(uuid4())
     results = []
@@ -585,8 +700,8 @@ def test_default_go_prepares_snapshot_and_repeated_ready_never_restarts(
                 error="Analysis is waiting for additional credits",
             )
         )
-        assert "not enough credits" in dialog.analysis_status.text()
-        assert not dialog.analysis_panel.add_credits.isHidden()
+        assert dialog.analysis_panel.credits.title.text() == "Out of credits"
+        assert not dialog.analysis_panel.credits.isHidden()
         assert dialog.analysis_actions.submit_button is None
         assert dialog.analysis_controller.state["start_intent"] == original
         dialog.close()
@@ -873,12 +988,12 @@ def test_native_rejection_controls_and_notice_survive_restart(
         dialogs.append(restored)
         if operation == "start":
             assert "rejected" in restored.analysis_rejection.text()
-            assert restored.analysis_panel.add_credits.isHidden()
+            assert restored.analysis_panel.credits.isHidden()
             assert restored.go_button.isEnabled()
             assert not restored.analysis_resume.isEnabled()
         else:
-            assert "Not enough credits" in restored.analysis_rejection.text()
-            assert not restored.analysis_panel.add_credits.isHidden()
+            assert restored.analysis_panel.credits.title.text() == "Not enough credits to continue"
+            assert not restored.analysis_panel.credits.isHidden()
             assert restored.analysis_cancel.isEnabled()
             api.answer(state(task, 3, "completed"))
             assert restored.analysis_controller.state["latest"]["status"] == "completed"
@@ -978,7 +1093,13 @@ def test_screening_report_candidates_journal_reconstruction_and_import_handoff(
         assert notifications and downloads[0][1]["report"] == report
         assert downloads[0][1]["layers"][0]["dataset_id"] == 71
         saved = journal.load(identity, "account-a")
-        assert saved["imports"]["tasks"][task]["status"] == "pending"
+        task_state = saved["imports"]["tasks"][task]
+        assert task_state["project_id"] == 17 and task_state["final"]
+        assert (
+            task_state["layers"]["71:1"]["content_hash"]
+            == manifest["layers"][0]["content_hash"]
+        )
+        assert task_state["layers"]["71:1"]["layer_ids"] == []
         assert saved["sync"] == {"phase": "ready"} and saved["datasets"] == {
             "retained": True
         }

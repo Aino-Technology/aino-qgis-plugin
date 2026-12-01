@@ -1,18 +1,37 @@
 [general]
-name=Aino
+name=Aino — AI agent for site analysis and GIS
 qgisMinimumVersion=3.44.15
 qgisMaximumVersion=4.99
-version=0.4.0
+version=0.5.1
 author=aino.world
 email=hello@aino.world
-description=Find geospatial data and run AI-powered spatial analysis directly in QGIS
-about=Aino connects natural-language geospatial data search and multistep analysis with your QGIS workflow.
-    Start with a text request in an empty or existing QGIS project. Aino resolves the search area from your request and asks for clarification when needed. You can also use the current map view, selected polygons, or a point and radius, and include explicitly selected vector layers with their current edits.
-    GO prepares the inputs, links the project to Aino and starts the analysis. Follow progress, answer questions, review plans and read the report in a dockable panel. After completion, successful vector results are automatically imported as persistent, editable GeoPackage layers with supported styling. Open the linked project in Aino to continue in the web application.
-    Interrupted operations can be resumed, and saved results can be imported again without starting a new analysis. Save the QGIS project explicitly to retain its Aino link and layers.
-    An Aino account and an internet connection are required. Service usage and access to data sources depend on your account. GDAL 3.7 or newer is required.
-tags=ai,spatial analysis,geospatial,open data,openstreetmap,osm,vector,site selection
-changelog=0.4.0
+description=AI agent for site analysis in QGIS: describe what you need in plain words, and Aino finds the data, runs the spatial analysis and adds editable result layers to your map. Start with an $8 Starter pack; the same credits work in the Aino web app.
+about=Aino is an AI agent for site analysis and spatial analysis. Write a request such as "parks in Barcelona" or "best sites for a café within 1 km of Sagrada Família": Aino resolves the area, finds the data, runs a multistep analysis and returns editable GeoPackage layers and a short report in the QGIS project you have open. No GIS scripting needed.
+    • Describe the result instead of building it: no hunting for datasets or chaining geoprocessing tools by hand. You follow every step as it runs.
+    • Data: OpenStreetMap, Overture Maps, Kontur population, Microsoft Planetary Computer building footprints, US Census and more. Premium sources such as Google Maps Platform, Regrid parcels and RentCast ask for confirmation before they use credits.
+    • Analysis area: from your request, the current map view, selected polygons, or a point and radius. Optionally include your own vector layers with their current edits.
+    • You stay in control: Aino asks when a request is unclear, shows its plan before running it, and you can cancel at any time. Interrupted runs can be resumed and results imported again without a new analysis.
+    • Used by teams at Gensler, Populous, Acciona, Studio Egret West, Studio Bereikbaar and Arco.
+    • One account and one credit balance across QGIS, the Aino web app, Parcela and Claude. Open in Aino continues a QGIS analysis in the browser.
+    • Pricing: Starter pack of 40 credits for $8, which comes off your first plan; Pro from $24 per month. A simple analysis uses about 20 credits. Plans: https://www.aino.world/pricing
+    • Data and privacy: the plugin sends your request, the analysis area, the QGIS project title and only the vector layers you select. Other layers and your project file are not sent. Servers are primarily in the EU (Frankfurt), and project data is not used to train AI models. Details: https://www.aino.world/data-security-and-privacy
+    • Answers come from AI models and can be wrong. Review the results before you rely on them.
+    • Requires an Aino account, an internet connection, QGIS 3.44.15 or later and GDAL 3.7 or later.
+    Guides: https://ainoworld.gitbook.io/aino-docs · Book a demo: https://calendly.com/alex-aino/aino-demo-call
+tags=ai,ai agent,agent,ai assistant,assistant,llm,geoai,ai gis,gis ai,natural language,prompt,automation,spatial analysis,site analysis,site selection,site screening,feasibility study,urban planning,architecture,real estate,zoning,parcels,isochrone,catchment area,openstreetmap,osm,overture,open data,geospatial,geoprocessing,aino
+changelog=0.5.1
+    - New one-screen panel: a GIS-analysis headline, the prompt first, compact area chips and one Run analysis button
+    - Clearer progress: the running step as the status, a spinner, elapsed time and step N of M, then Downloading results and Adding layers to the map
+    - Earlier analyses stay as collapsed cards, newest first; the report, area, steps and notes are under Details
+    - Out of credits: a clear message with a Top up credits button to the Aino payment page, before a run and when an analysis pauses or is rejected
+    - Reports show formatting (bold, lists); links and images in reports stay inert
+    - Open in Aino, Help center and Book a call links at the bottom of the panel; Open in Aino opens only aino.world addresses
+    - The Plugins menu entry is now Aino instead of OSM Parser
+    - The prompt example wraps in a narrow panel instead of being cut off
+    - Plugin listing: clearer name, description, data and privacy summary and search tags; README and SECURITY files added
+    0.5.0
+    - Layers appear as analysis steps finish; partial results are kept when an analysis stops; no false no-credits notice on legacy plans
+    0.4.0
     - Added an Add credits button when the account has no credits or an analysis is paused for credits; the balance refreshes when you return to QGIS.
     - Clarified out-of-credits and paused-analysis messages.
     - Sign-up links now carry plugin attribution, and the aino.world link in the login dialogs opens in the browser.
@@ -27,7 +46,7 @@ changelog=0.4.0
     - Added automatic import of successful vector analysis layers into editable GeoPackages with supported styles.
     - Added readable progress, reports, result-completeness information and saved-operation recovery.
     - Fixed Windows recovery file handling, UTF-8 decoding and long result-import paths.
-homepage=https://www.aino.world/
+homepage=https://www.aino.world/?utm_source=plugins.qgis.org&utm_medium=referral
 repository=https://github.com/Aino-Technology/aino-qgis-plugin
 tracker=https://github.com/Aino-Technology/aino-qgis-plugin/issues
 category=Vector

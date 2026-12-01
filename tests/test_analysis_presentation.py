@@ -100,14 +100,43 @@ def test_raw_error_is_not_user_copy():
     assert "SELECT" not in shown["error"]
 
 
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_stopped_analysis_reports_layers_on_map(status):
+    shown = present_analysis(
+        {"latest": {"status": status}},
+        {},
+        {"status": "streaming", "imported_names": ["Parks", "Zoning"]},
+    )
+    assert shown["notices"] == ["Analysis stopped. 2 layer(s) are on the map."]
+
+
+def test_import_lists_skipped_layers():
+    shown = present_analysis(
+        {"latest": {"status": "completed"}},
+        {},
+        {"status": "complete", "skipped": ["Parks", "Zoning"]},
+    )
+    assert "Not delivered: Parks, Zoning." in shown["notices"]
+
+
+@pytest.mark.parametrize("import_status", ["streaming", "downloading"])
+def test_running_analysis_reports_layers_on_map(import_status):
+    shown = present_analysis(
+        {"latest": {"status": "running"}},
+        {},
+        {"status": import_status, "imported_names": ["Parks", "Zoning"]},
+    )
+    assert "2 layer(s) on the map so far." in shown["notices"]
+    assert "Result import finished" not in shown["notices"]
+
+
 def test_panel_has_one_primary_headline(qgis_app):
     from src.main_tab.analysis_panel import AnalysisPanel
 
     panel = AnalysisPanel()
     panel.set_state({"latest": {"status": "completed"}, "results": {"layers": []}})
     panel.set_import_state({"status": "downloading"})
-    assert panel.stage.text() == "Analysis finished"
-    assert "Downloading" in panel.import_notice.text()
+    assert panel.stage.text() == "Downloading results\u2026"
     panel.deleteLater()
     from qgis.PyQt.QtCore import QCoreApplication, QEvent
 
@@ -265,18 +294,15 @@ def test_expanded_details_exclude_raw_failures(qgis_app, raw, origin):
     panel.details_button.setChecked(True)
     qgis_app.processEvents()
     assert panel.details.isVisible()
-    assert raw not in "\n".join(
-        widget.text()
-        for widget in [
-            panel.details,
-            panel.stage,
-            panel.steps,
-            panel.notice,
-            panel.import_notice,
-        ]
-    )
+    from qgis.PyQt.QtWidgets import QLabel, QTextEdit, QPlainTextEdit
+    texts = [w.text() for w in panel.findChildren(QLabel)] + [
+        w.toPlainText() for w in panel.findChildren((QTextEdit, QPlainTextEdit))
+    ]
+    assert raw not in "\n".join(texts)
     assert "source_unavailable" in panel.details.text()
-    assert "A data source could not be reached." in panel.steps.text()
+    assert "A data source could not be reached." in (
+        panel.steps.text() + panel.details_steps.text()
+    )
     panel.close()
     panel.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

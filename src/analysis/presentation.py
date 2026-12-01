@@ -114,7 +114,7 @@ def present_analysis(state: dict, request_state: dict, import_state: dict) -> di
     elif state.get("start_intent") or state.get("task_id"):
         headline = "Waiting to start"
     else:
-        headline = "Ready — enter your request and press GO."
+        headline = "Ready"
     notices = []
     failure = latest.get("failure")
     if latest.get("status") == "failed" and isinstance(failure, dict):
@@ -131,8 +131,19 @@ def present_analysis(state: dict, request_state: dict, import_state: dict) -> di
     if phase == "recapture":
         notices.append("Retry to capture the selected layers again.")
     import_status = import_state.get("status")
-    if import_status:
+    if import_status and import_status != "streaming":
         notices.append(IMPORT_STATUS.get(import_status, "Updating import status"))
+    imported = import_state.get("imported_names") or []
+    status = latest.get("status")
+    if imported and status in {"failed", "cancelled"}:
+        notices.append(f"Analysis stopped. {len(imported)} layer(s) are on the map.")
+    elif import_status == "streaming" or (
+        imported and status and status != "completed"
+    ):
+        notices.append(f"{len(imported)} layer(s) on the map so far.")
+    skipped = import_state.get("skipped")
+    if skipped:
+        notices.append("Not delivered: " + ", ".join(skipped) + ".")
     warnings = import_state.get("warnings") or []
     notices.extend(
         "Style: " + warning for warning in warnings if isinstance(warning, str)
@@ -161,7 +172,6 @@ def present_analysis(state: dict, request_state: dict, import_state: dict) -> di
         ]
         if issues:
             summary.append("Known gaps:\n" + "\n".join(dict.fromkeys(issues)))
-        imported = import_state.get("imported_names") or []
         if imported:
             summary.append("Imported layers: " + ", ".join(imported))
         elif import_status == "complete":

@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -92,6 +93,8 @@ class RequestController(QObject):
         self.state = {
             "intent_id": str(uuid4()),
             "phase": "capturing",
+            # Local start time, so the panel can show how long the run has taken.
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "prompt": prompt,
             "area": copy.deepcopy(area),
             "layer_ids": list(layer_ids),

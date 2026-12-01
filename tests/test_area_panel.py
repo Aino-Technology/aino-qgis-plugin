@@ -31,7 +31,7 @@ def test_extent_is_explicit_and_frozen_across_pan_and_crs(qgis_app):
     try:
         assert widget.selection() is None
         widget.mode.setCurrentIndex(1)
-        with pytest.raises(ValueError, match="Use current view"):
+        with pytest.raises(ValueError, match="Use this view"):
             widget.selection()
         widget.use_view.click()
         accepted = widget.selection()
@@ -210,6 +210,8 @@ def test_radius_edit_after_crs_change_retains_center(qgis_app):
 def test_resolved_area_label_and_provider_coverage_remain_visible(qgis_app):
     widget, canvas = panel(qgis_app)
     try:
+        updates = []
+        widget.resolved_area_changed.connect(updates.append)
         widget.set_resolved_area(
             {
                 "label": "Berlin",
@@ -220,8 +222,8 @@ def test_resolved_area_label_and_provider_coverage_remain_visible(qgis_app):
                 },
             }
         )
-        assert "Berlin" in widget.message.text()
-        assert "coverage" in widget.message.text()
+        assert "Berlin" in updates[-1]
+        assert "coverage" in updates[-1]
         assert widget.selection() is None
         widget.set_resolved_area(
             {
@@ -233,7 +235,7 @@ def test_resolved_area_label_and_provider_coverage_remain_visible(qgis_app):
                 },
             }
         )
-        assert "500 m" in widget.message.text()
+        assert "500 m" in updates[-1]
     finally:
         widget.close()
         sip.delete(widget)

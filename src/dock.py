@@ -25,13 +25,15 @@ class AinoDockWidget(QDockWidget):
         container = QWidget(self)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.scroll.setStyleSheet("QScrollArea { background: #FFFFFF; border: none; }")
         account = getattr(content, "account_widget", None)
         if account is not None:
             content.setCornerWidget(None)
             account.setParent(container)
-            content.account_email_label.setWordWrap(True)
+            content.account_email_label.setWordWrap(False)
             content.account_email_label.setSizePolicy(
-                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
             )
             layout.addWidget(account)
             account.show()
